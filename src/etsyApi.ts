@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { SIGN_IN_FIRST, type Auth } from './auth.ts';
+import type { Auth } from './auth.ts';
 import { requireCredentials, type Config } from './config.ts';
 
 const MAX_ATTEMPTS = 3;
@@ -118,10 +118,11 @@ function describeFailure(status: number, text: string, waitSeconds: number, ifUn
     }
     const said = `Etsy returned HTTP ${status}${detail ? `: ${detail}` : ''}.`;
     if (status === 401) {
-        return `${said} Either the app credentials (ETSY_API_KEY and ETSY_CLIENT_SECRET) are wrong or the sign-in is no longer valid. ${SIGN_IN_FIRST}`;
+        // An expired sign-in never gets here: it was refreshed first, or the refresh failed with its own message.
+        return `${said} The likely cause is a wrong app credential: the user must check that ETSY_API_KEY is the keystring and ETSY_CLIENT_SECRET is the shared secret from https://www.etsy.com/developers/your-apps, then restart the server. Signing in again will not help.`;
     }
     if (status === 403) {
-        return `${said} The Etsy app or the signed-in account may not do this. Check that the shop belongs to the signed-in seller and that every requested permission was approved. Calling authenticate again asks for them again.`;
+        return `${said} The Etsy app or the signed-in account may not do this. Check that the shop belongs to the signed-in seller and that every requested permission was approved. Calling authenticate again asks for them again. If every call fails like this, check ETSY_API_KEY and ETSY_CLIENT_SECRET instead.`;
     }
     if (status === 429) return `${said} The Etsy app has reached its rate limit. Try again in about ${waitSeconds} seconds.`;
     if (status >= 500) return `${said} The problem is on Etsy's side. ${ifUnclear || 'Try again shortly.'}`;

@@ -1,15 +1,16 @@
 /** Runs the built server over stdio with the real MCP client, against the Etsy stub. */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { after, test, type TestContext } from 'node:test';
 import { Client, type CallToolResult } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
-import { KEYSTRING, SHARED_SECRET, SHOP_ID, SHOP_NAME, startEtsyStub } from './etsyStub.ts';
+import { KEYSTRING, OTHER_SHOP_ID, OTHER_USER, SHARED_SECRET, SHOP_ID, SHOP_NAME, startEtsyStub } from './etsyStub.ts';
 
 const SERVER = path.resolve(import.meta.dirname, '../dist/mcp.js');
 const ALL_SCOPES = ['listings_r', 'listings_w', 'shops_r', 'shops_w'];
@@ -84,6 +85,7 @@ async function setUp(
         return {
             client,
             stderr: () => stderr,
+            pid: () => transport.pid!,
             call,
             /** Calls a tool that must succeed and returns its structured result. */
             ok: async (name: string, args?: Record<string, unknown>) => {
@@ -108,6 +110,10 @@ function textOf(result: CallToolResult): string {
 
 function signInLink(result: CallToolResult): string {
     return textOf(result).match(/https:\/\/www\.etsy\.com\/\S+/)![0];
+}
+
+function expire(tokenFile: string): void {
+    writeFileSync(tokenFile, JSON.stringify({ ...JSON.parse(readFileSync(tokenFile, 'utf8')), expires_at: 0 }));
 }
 
 const isRoot = process.getuid?.() === 0;
@@ -168,7 +174,7 @@ test('a seller signs in, creates a complete draft with photos, and nothing is pu
     writeFileSync(path.join(images, 'back.png'), PNG);
     assert.match(await fails('get_shop_details'), /Not signed in to Etsy\. Call the authenticate tool/);
 
-    const redirect = stub.approve(signInLink(await call('authenticate')), 'secret-code');
+    const redirect = stub.approve(signInLink(await call('authenticate')), { code: 'secret-code' });
     assert.equal(redirect.origin + redirect.pathname, `http://localhost:${port}/oauth/callback`);
     const page = await fetch(redirect);
     assert.equal(page.status, 200);
@@ -212,6 +218,7 @@ test('a seller signs in, creates a complete draft with photos, and nothing is pu
 test('the sign-in callback rejects forged, replayed and refused sign-ins, and never echoes HTML', async t => {
     const { stub, port, call, tokenFile } = await setUp(t, { signedIn: false });
     const link = signInLink(await call('authenticate'));
+    await call('authenticate'); // Keeps the callback open after the first link is used up.
     const callback = `http://localhost:${port}/oauth/callback`;
 
     assert.equal((await fetch(`${callback}?code=x&state=forged`)).status, 400);
@@ -232,7 +239,6 @@ test('the sign-in callback rejects forged, replayed and refused sign-ins, and ne
     assert.equal(failed.status, 502);
     assert.match(await failed.text(), /Sign-in failed/);
     assert.equal((await fetch(stub.approve(signInLink(await call('authenticate'))))).status, 200);
-    await assert.rejects(fetch(callback), 'the callback server stops listening after a sign-in');
 });
 
 test('sign-in works through an https tunnel to the local port', async t => {
@@ -281,12 +287,122 @@ test('two copies of the server sharing one token file both keep working after a 
     assert.equal(first.stub.sent('token').length, 1);
 });
 
-test('two copies of the server that refresh at the same moment both keep working', async t => {
+test('several copies of the server that need a slow refresh at once share it and keep the default shop', async t => {
+    const first = await setUp(t, { expired: true });
+    const copies = [first, await first.connect(), await first.connect()];
+    await first.ok('set_default_shop');
+    expire(first.tokenFile);
+    first.stub.requests.length = 0;
+    first.stub.fail('token', { delayMs: 2500 });
+    for (const shop of await Promise.all(copies.map(copy => copy.ok('get_shop_details')))) assert.equal(shop.shop_name, SHOP_NAME);
+    assert.equal(first.stub.sent('token').length, 1);
+    assert.deepEqual(JSON.parse(readFileSync(first.tokenFile, 'utf8')).shop_id, SHOP_ID);
+    assert.deepEqual(readdirSync(path.dirname(first.tokenFile)), ['tokens.json'], 'no lock or temporary file is left');
+});
+
+test('a copy that is killed while refreshing does not block the others, and a slow one is not robbed', { timeout: 30_000 }, async t => {
     const first = await setUp(t, { expired: true });
     const second = await first.connect();
-    await Promise.all([first.ok('get_shop_details'), second.ok('get_shop_details')]);
-    await Promise.all([first.ok('get_shop_details'), second.ok('get_shop_details')]);
-    assert.ok(existsSync(first.tokenFile));
+    // The doomed copy never hears back from Etsy, so it dies holding the lock.
+    first.stub.fail('token', { stall: true });
+    const doomed = first.call('get_shop_details').catch(() => undefined);
+    while (first.stub.sent('token').length === 0) await sleep(20);
+    process.kill(first.pid(), 'SIGKILL');
+    await doomed;
+    assert.ok(existsSync(`${first.tokenFile}.lock`));
+    await second.ok('get_shop_details');
+    assert.equal(existsSync(`${first.tokenFile}.lock`), false);
+
+    // A live copy may hold the lock for longer than the time after which an abandoned one is taken over.
+    const third = await first.connect();
+    expire(first.tokenFile);
+    first.stub.requests.length = 0;
+    first.stub.fail('token', { delayMs: 7000 });
+    await Promise.all([second.ok('get_shop_details'), third.ok('get_shop_details')]);
+    assert.equal(first.stub.sent('token').length, 1);
+});
+
+test('get_default_shop reports how the latest sign-in ended, not just the shop saved before it', async t => {
+    const { stub, port, call, ok } = await setUp(t);
+    await ok('set_default_shop');
+    const report = async () => textOf(await call('get_default_shop'));
+    const first = signInLink(await call('authenticate'));
+    assert.match(await report(), /not finished.*An earlier sign-in is still in use/);
+    const state = new URL(first).searchParams.get('state')!;
+    await fetch(`http://localhost:${port}/oauth/callback?${new URLSearchParams({ state, error: 'access_denied' })}`);
+    assert.match(await report(), /failed: Etsy did not grant access \(access_denied\).*An earlier sign-in is still in use/);
+
+    stub.fail('token', { status: 500 });
+    await fetch(stub.approve(signInLink(await call('authenticate'))));
+    assert.match(await report(), /latest sign-in failed: Etsy's sign-in service refused/);
+    await fetch(stub.approve(signInLink(await call('authenticate'))));
+    assert.match(await report(), /The latest sign-in worked/);
+});
+
+test('a slow shop lookup for one account never puts its shop on another account', async t => {
+    const { stub, call, fails, tokenFile } = await setUp(t);
+    for (const operation of ['getMe', 'getShop']) {
+        stub.requests.length = 0;
+        stub.fail(operation, { delayMs: 1500 });
+        const slow = fails('set_default_shop');
+        while (stub.sent(operation).length === 0) await sleep(20);
+        const user = operation === 'getMe' ? OTHER_USER : 42;
+        assert.equal((await fetch(stub.approve(signInLink(await call('authenticate')), { user }))).status, 200);
+        assert.match(await slow, /account changed during this request/);
+        assert.equal(JSON.parse(readFileSync(tokenFile, 'utf8')).shop_id, user === OTHER_USER ? OTHER_SHOP_ID : SHOP_ID);
+    }
+});
+
+test('the callback keeps listening while another link is valid or an exchange is running', async t => {
+    const { stub, port, call } = await setUp(t, { signedIn: false });
+    const links = [signInLink(await call('authenticate')), signInLink(await call('authenticate')), signInLink(await call('authenticate'))];
+    stub.fail('token', { delayMs: 800 });
+    const slow = fetch(stub.approve(links[0]!));
+    while (stub.sent('token').length === 0) await sleep(20);
+    assert.equal((await fetch(stub.approve(links[1]!))).status, 200);
+    assert.equal((await slow).status, 200);
+    assert.equal((await fetch(stub.approve(links[2]!))).status, 200);
+    await assert.rejects(fetch(`http://localhost:${port}/`), 'nothing is pending any more');
+});
+
+test('a wrong shared secret is named in the browser and to the model, which is not told to sign in again', async t => {
+    const { stub, call, fails } = await setUp(t, { signedIn: false, env: { ETSY_CLIENT_SECRET: 'wrong' } });
+    const page = await fetch(stub.approve(signInLink(await call('authenticate'))));
+    const html = await page.text();
+    assert.equal(page.status, 502);
+    assert.match(html, /Not connected yet.*ETSY_CLIENT_SECRET is the shared secret/);
+    assert.doesNotMatch(html, /Connected to Etsy/);
+    assert.match(textOf(await call('get_default_shop')), /shop could not be read.*ETSY_CLIENT_SECRET/);
+    const error = await fails('get_shop_details');
+    assert.match(error, /Signing in again will not help/);
+    assert.doesNotMatch(error, /authenticate/);
+});
+
+test('get_listing says that Etsy hides the processing profile of a draft, so it is not taken as missing', async t => {
+    const { ok } = await setUp(t);
+    const draft = await ok('get_listing', { listing_id: 2000 });
+    assert.equal('readiness_state_id' in draft, false);
+    assert.match(draft.note, /do not create the listing again/);
+    const active = await ok('get_listing', { listing_id: 1000 });
+    assert.equal(active.readiness_state_id, 800);
+    assert.equal(active.note, undefined);
+});
+
+test("get_listings stops at Etsy's offset limit and says what is left out", async t => {
+    const { stub, ok, fails } = await setUp(t);
+    const [template] = stub.state.listings;
+    stub.state.listings = Array.from({ length: 12_150 }, (_, index) => ({ ...template!, listing_id: index + 1 }));
+    assert.equal((await ok('get_listings', { offset: 11_900, limit: 100 })).next_offset, 12_000);
+    const last = await ok('get_listings', { offset: 12_000, limit: 100 });
+    assert.equal(last.next_offset, null);
+    assert.match(last.note, /50 more listings exist/);
+    assert.match(await fails('get_listings', { offset: 12_001 }), /offset/);
+});
+
+test('shop reviews are labelled as covering the past year', async t => {
+    const { ok } = await setUp(t);
+    const shop = await ok('get_shop_details');
+    assert.deepEqual([shop.review_count_past_year, shop.review_average_past_year, shop.review_count], [4, 4.5, undefined]);
 });
 
 test('a refresh that fails for a passing reason keeps the sign-in, and a revoked one asks for a new sign-in', async t => {
@@ -299,7 +415,6 @@ test('a refresh that fails for a passing reason keeps the sign-in, and a revoked
     stub.revokeAccessTokens();
     stub.fail('token', { status: 400, body: '{"error":"invalid_grant"}' });
     assert.match(await fails('get_shop_details'), /expired or was revoked\. Call the authenticate tool/);
-    assert.equal(existsSync(tokenFile), false);
 });
 
 test('sign-in works for the session when tokens cannot be written to disk', async t => {
@@ -340,7 +455,7 @@ test('a write is never repeated when its outcome is unknown, and the model is to
     assert.doesNotMatch(error, /<html>/);
     assert.equal(stub.sent('createDraftListing').length, 1);
 
-    stub.fail('uploadListingImage', { status: 0, hangUp: true });
+    stub.fail('uploadListingImage', { hangUp: true });
     assert.match(await fails('upload_listing_image', { listing_id: 2000, file_name: 'mug.png' }), /may or may not have been added/);
     assert.equal(stub.sent('uploadListingImage').length, 1);
 
@@ -354,7 +469,7 @@ test("Etsy's own explanation of a rejected request reaches the model", async t =
     assert.match(await fails('get_listing', { listing_id: 1 }), /HTTP 404: Resource not found/);
     assert.match(await fails('list_shop_shipping_profiles', { shop_id: 99 }), /HTTP 403: User does not own Shop.*signed-in seller/);
     const badKey = await setUp(t, { env: { ETSY_CLIENT_SECRET: 'wrong' } });
-    assert.match(await badKey.fails('search_categories', { query: 'mug' }), /ETSY_API_KEY and ETSY_CLIENT_SECRET/);
+    assert.match(await badKey.fails('search_categories', { query: 'mug' }), /ETSY_API_KEY is the keystring and ETSY_CLIENT_SECRET is the shared secret/);
 });
 
 test('create_listing rejects input that Etsy would refuse, before calling Etsy', async t => {
@@ -366,7 +481,11 @@ test('create_listing rejects input that Etsy would refuse, before calling Etsy',
     assert.match(await fails('create_listing', { listing_data: { ...MUG, type: 'digital' } }), /type/);
     assert.match(await fails('create_listing', { listing_data: { ...MUG, when_made: 'last year' } }), /when_made/);
     assert.match(await fails('create_listing', { listing_data: { ...MUG, tags: ['a,b'] } }), /comma/);
+    assert.match(await fails('create_listing', { listing_data: { ...MUG, price: 25.999 } }), /price: must have at most two decimals/);
+    assert.match(await fails('create_listing', { listing_data: { ...MUG, item_weight: 400 } }), /item_weight_unit: required/);
+    assert.match(await fails('create_listing', { listing_data: { ...MUG, item_height: 9 } }), /item_dimensions_unit: required/);
     assert.equal(stub.sent('createDraftListing').length, 0);
+    await ok('create_listing', { listing_data: { ...MUG, price: 1.1, item_weight: 400, item_weight_unit: 'g', item_height: 9, item_dimensions_unit: 'cm' } });
 
     const { shipping_profile_id: _s, readiness_state_id: _r, ...download } = { ...MUG, type: 'download' };
     assert.equal((await ok('create_listing', { listing_data: download })).state, 'draft');
@@ -376,6 +495,9 @@ test('create_shop_shipping_profile needs one destination and a sensible delivery
     const { stub, ok, fails } = await setUp(t);
     assert.match(await fails('create_shop_shipping_profile', { ...SHIPPING, destination_country_iso: 'FR' }), /not both/);
     assert.match(await fails('create_shop_shipping_profile', { ...SHIPPING, min_delivery_days: 20 }), /max_delivery_days/);
+    assert.match(await fails('create_shop_shipping_profile', { ...SHIPPING, min_processing_time: 5, max_processing_time: 2 }), /max_processing_time/);
+    assert.match(await fails('create_shop_shipping_profile', { ...SHIPPING, primary_cost: 1.234 }), /two decimals/);
+    assert.equal(stub.sent('createShopShippingProfile').length, 0);
     await ok('create_shop_shipping_profile', SHIPPING);
     assert.equal(stub.sent('createShopShippingProfile')[0]!.fields.origin_country_iso, 'GB');
 });

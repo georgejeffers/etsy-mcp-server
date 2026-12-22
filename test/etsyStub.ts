@@ -7,11 +7,15 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 export const KEYSTRING = 'stubkeystring';
 export const SHARED_SECRET = 'stubsharedsecret';
 export const SHOP_ID = 12345678;
 export const SHOP_NAME = 'StubPottery';
+/** A second seller, for tests that switch accounts. */
+export const OTHER_USER = 77;
+export const OTHER_SHOP_ID = 87654321;
 
 interface Schema {
     type?: string;
@@ -42,17 +46,21 @@ export interface Recorded {
     file?: { name: string; type: string; bytes: Buffer };
 }
 interface Fault {
-    status: number;
+    status?: number;
     headers?: Record<string, string>;
     body?: string;
     /** Do the work, then drop the connection instead of answering. */
     hangUp?: boolean;
+    /** Do the work, then answer after this many milliseconds. */
+    delayMs?: number;
+    /** Never answer, and do no work. */
+    stall?: boolean;
 }
 
 export async function startEtsyStub(port = 0) {
     const requests: Recorded[] = [];
     const faults = new Map<string, Fault[]>();
-    const grants = new Map<string, { challenge: string; redirectUri: string; scopes: string[] }>();
+    const grants = new Map<string, { challenge: string; redirectUri: string; scopes: string[]; user: number }>();
     const accessTokens = new Map<string, string[]>();
     const refreshTokens = new Map<string, string[]>();
     let tokenCount = 0;
@@ -113,7 +121,7 @@ export async function startEtsyStub(port = 0) {
         { id: 66, level: 1, name: 'Art & Collectibles', children: [{ id: 119, level: 2, name: 'Prints', children: [{ id: 120, level: 3, name: 'Digital Prints', children: [] }] }] }
     ];
 
-    function answer(request: Recorded): unknown {
+    function answer(request: Recorded, user: number): unknown {
         const { operationId, path, query, fields } = request;
         const page = <T>(rows: T[]) => {
             const offset = Number(query.offset ?? 0);
@@ -123,15 +131,18 @@ export async function startEtsyStub(port = 0) {
         const find = () => state.listings.find(entry => path.includes(`/listings/${entry.listing_id}`));
         switch (operationId) {
             case 'getMe':
-                return { user_id: 42, ...(state.hasShop && { shop_id: SHOP_ID }) };
+                return { user_id: user, ...(state.hasShop && { shop_id: user === OTHER_USER ? OTHER_SHOP_ID : SHOP_ID }) };
             case 'getShop':
-                return { shop_id: SHOP_ID, shop_name: SHOP_NAME, title: null, currency_code: 'USD', url: `https://www.etsy.com/shop/${SHOP_NAME}`, listing_active_count: 30, transaction_sold_count: 12 };
+                return { ...(path.endsWith(String(OTHER_SHOP_ID)) ? { shop_id: OTHER_SHOP_ID, shop_name: 'OtherShop' } : { shop_id: SHOP_ID, shop_name: SHOP_NAME }), title: null, review_count: 4, review_average: 4.5, currency_code: 'USD', url: `https://www.etsy.com/shop/${SHOP_NAME}`, listing_active_count: 30, transaction_sold_count: 12 };
             case 'findAllActiveListingsByShop':
                 return page(state.listings.filter(entry => entry.state === 'active').map(withoutImages));
             case 'getListingsByShop':
                 return page(state.listings.filter(entry => entry.state === (query.state ?? 'active')).map(withoutImages));
-            case 'getListing':
-                return find();
+            case 'getListing': {
+                // Etsy reports the processing profile of active listings only.
+                const found = find();
+                return found && { ...found, readiness_state_id: found.state === 'active' ? 800 : null };
+            }
             case 'getSellerTaxonomyNodes':
                 return { count: taxonomy.length, results: taxonomy };
             case 'getShopShippingProfiles':
@@ -217,13 +228,13 @@ export async function startEtsyStub(port = 0) {
         return undefined;
     }
 
-    function issueTokens(scopes: string[], expiresIn = 3600) {
+    function issueTokens(scopes: string[], user = 42) {
         tokenCount++;
-        const access_token = `42.stub-access-${tokenCount}`;
-        const refresh_token = `42.stub-refresh-${tokenCount}`;
+        const access_token = `${user}.stub-access-${tokenCount}`;
+        const refresh_token = `${user}.stub-refresh-${tokenCount}`;
         accessTokens.set(access_token, scopes);
         refreshTokens.set(refresh_token, scopes);
-        return { access_token, refresh_token, token_type: 'Bearer', expires_in: expiresIn, scope: scopes.join(' ') };
+        return { access_token, refresh_token, token_type: 'Bearer', expires_in: 3600, scope: scopes.join(' ') };
     }
 
     function token(form: Record<string, string>): { status: number; body: unknown } {
@@ -237,13 +248,13 @@ export async function startEtsyStub(port = 0) {
             const verifier = form.code_verifier ?? '';
             if (!/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) return refuse('invalid_request', 'code_verifier is malformed');
             if (createHash('sha256').update(verifier).digest('base64url') !== grant.challenge) return refuse('invalid_grant', 'code_verifier does not match');
-            return { status: 200, body: issueTokens(grant.scopes) };
+            return { status: 200, body: issueTokens(grant.scopes, grant.user) };
         }
         if (form.grant_type === 'refresh_token') {
             const scopes = refreshTokens.get(form.refresh_token ?? '');
             if (!scopes) return refuse('invalid_grant', 'refresh token is unknown or was already used');
             refreshTokens.delete(form.refresh_token!);
-            return { status: 200, body: issueTokens(scopes) };
+            return { status: 200, body: issueTokens(scopes, Number(form.refresh_token!.split('.')[0])) };
         }
         return refuse('unsupported_grant_type', '');
     }
@@ -265,10 +276,12 @@ export async function startEtsyStub(port = 0) {
         requests.push(recorded);
 
         const fault = faults.get(operationId)?.shift();
-        if (fault && !fault.hangUp) return send(fault.status, fault.body ?? { error: 'Simulated failure' }, fault.headers);
+        if (fault?.stall) return;
+        if (fault?.status) return send(fault.status, fault.body ?? { error: 'Simulated failure' }, fault.headers);
         if (isToken) {
             if (!contentType.startsWith('application/x-www-form-urlencoded')) return send(415, { error: 'invalid_request' });
             const { status, body } = token(fields);
+            if (fault?.delayMs) await sleep(fault.delayMs);
             return send(status, body);
         }
 
@@ -279,7 +292,7 @@ export async function startEtsyStub(port = 0) {
         const lacking = operation!.scopes.filter(scope => !scopes.includes(scope));
         if (lacking.length > 0) return send(bearer ? 403 : 401, { error: `insufficient_scope: ${lacking.join(' ')}` });
         const foreign = url.pathname.match(/\/shops\/(\d+)/)?.[1];
-        if (foreign && Number(foreign) !== SHOP_ID) return send(403, { error: 'User does not own Shop' });
+        if (foreign && Number(foreign) !== SHOP_ID && operationId !== 'getShop') return send(403, { error: 'User does not own Shop' });
 
         const { body, query, success } = operation!;
         if (body && !contentType.startsWith(body.contentType)) return send(415, { error: `Content-Type must be ${body.contentType}` });
@@ -289,9 +302,10 @@ export async function startEtsyStub(port = 0) {
             proseRules(recorded);
         if (problem) return send(400, { error: problem });
 
-        const reply = answer(recorded);
+        const reply = answer(recorded, Number(bearer?.split('.')[0]));
         if (reply === undefined) return send(404, { error: 'Resource not found' });
         checkReply(reply, success.schema, operationId);
+        if (fault?.delayMs) await sleep(fault.delayMs);
         if (fault?.hangUp) return request.socket.destroy();
         send(success.status, reply);
     });
@@ -309,13 +323,13 @@ export async function startEtsyStub(port = 0) {
         },
         revokeAccessTokens: () => accessTokens.clear(),
         /** Plays the seller approving access in the browser: checks the link and returns the URL that Etsy redirects to. */
-        approve(link: string, code = 'stub-code'): URL {
+        approve(link: string, { code = `stub-code-${grants.size}`, user = 42 } = {}): URL {
             const { origin, pathname, searchParams } = new URL(link);
             const value = (name: string) => searchParams.get(name) ?? '';
             if (`${origin}${pathname}` !== 'https://www.etsy.com/oauth/connect') throw new Error(`Wrong sign-in address: ${origin}${pathname}`);
             if (value('response_type') !== 'code' || value('code_challenge_method') !== 'S256' || !value('state')) throw new Error(`Wrong sign-in link: ${link}`);
             if (value('client_id') !== KEYSTRING) throw new Error('client_id must be the keystring alone');
-            grants.set(code, { challenge: value('code_challenge'), redirectUri: value('redirect_uri'), scopes: value('scope').split(' ') });
+            grants.set(code, { challenge: value('code_challenge'), redirectUri: value('redirect_uri'), scopes: value('scope').split(' '), user });
             const redirect = new URL(value('redirect_uri'));
             redirect.search = new URLSearchParams({ code, state: value('state') }).toString();
             return redirect;

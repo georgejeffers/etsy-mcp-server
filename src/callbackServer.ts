@@ -1,27 +1,27 @@
 import { once } from 'node:events';
 import { createServer, type RequestListener, type Server } from 'node:http';
+import { SIGN_IN_TTL_MS, type Auth, type SignIn } from './auth.ts';
 import type { Config } from './config.ts';
-import { log } from './log.ts';
 
-interface Handlers {
-    takePending(state: string): string | undefined;
-    /** Completes the sign-in and returns the sentence to show in the browser. */
-    complete(code: string, verifier: string): Promise<string>;
-}
+/** Turns the code from Etsy into a sign-in, records the result and returns what to show in the browser. */
+type Complete = (code: string, signIn: SignIn) => Promise<{ status: number; title: string; message: string }>;
 
-/** Receives the browser redirect from Etsy. It only listens while a sign-in is waiting. */
+/** Receives the browser redirect from Etsy. It only listens while a sign-in is waiting or being completed. */
 export class CallbackServer {
     readonly #config: Config;
-    readonly #handlers: Handlers;
+    readonly #auth: Auth;
+    readonly #complete: Complete;
+    #busy = 0;
     #listening: Promise<Server[]> | undefined;
     #closeTimer: NodeJS.Timeout | undefined;
 
-    constructor(config: Config, handlers: Handlers) {
+    constructor(config: Config, auth: Auth, complete: Complete) {
         this.#config = config;
-        this.#handlers = handlers;
+        this.#auth = auth;
+        this.#complete = complete;
     }
 
-    async open(forMs: number): Promise<void> {
+    async open(): Promise<void> {
         this.#listening ??= this.#listen();
         try {
             await this.#listening;
@@ -30,10 +30,11 @@ export class CallbackServer {
             throw error;
         }
         clearTimeout(this.#closeTimer);
-        this.#closeTimer = setTimeout(() => this.#close(), forMs).unref();
+        this.#closeTimer = setTimeout(() => this.#closeIfIdle(), SIGN_IN_TTL_MS + 1000).unref();
     }
 
-    #close(): void {
+    #closeIfIdle(): void {
+        if (this.#busy > 0 || this.#auth.hasPending()) return;
         clearTimeout(this.#closeTimer);
         void this.#listening?.then(servers => servers.forEach(server => server.close()));
         this.#listening = undefined;
@@ -75,22 +76,26 @@ export class CallbackServer {
             if (request.method !== 'GET' || url?.pathname !== callbackPath) {
                 return reply(404, 'Not found', 'Nothing here.');
             }
-            const verifier = this.#handlers.takePending(url.searchParams.get('state') ?? '');
-            if (!verifier) {
+            const signIn = this.#auth.takePending(url.searchParams.get('state') ?? '');
+            if (!signIn) {
                 return reply(400, 'Sign-in failed', 'This sign-in link has expired or was already used. Ask your assistant for a new one.');
             }
-            const code = url.searchParams.get('code');
-            if (!code) {
-                const reason = url.searchParams.get('error') ?? 'no authorization code was sent';
-                return reply(400, 'Sign-in failed', `Etsy did not grant access: ${reason.slice(0, 80)}. Ask your assistant for a new link to try again.`);
-            }
+            this.#busy++;
             try {
-                const message = await this.#handlers.complete(code, verifier);
-                reply(200, 'Connected to Etsy', `${message} You can close this window.`);
-                this.#close();
-            } catch (error) {
-                log(`Sign-in failed: ${(error as Error).message}`);
-                reply(502, 'Sign-in failed', `${(error as Error).message} Ask your assistant for a new link to try again.`);
+                const code = url.searchParams.get('code');
+                if (code) {
+                    const { status, title, message } = await this.#complete(code, signIn);
+                    reply(status, title, message);
+                } else {
+                    const reason = (url.searchParams.get('error') ?? 'no authorization code was sent').slice(0, 80);
+                    // The assistant reads this too, so it gets the reason only if it is a plain OAuth error code.
+                    const errorCode = /^\w+$/.test(reason) ? ` (${reason})` : '';
+                    this.#auth.recordResult(signIn, false, `The latest sign-in failed: Etsy did not grant access${errorCode}.`);
+                    reply(400, 'Sign-in failed', `Etsy did not grant access: ${reason}. Ask your assistant for a new link to try again.`);
+                }
+            } finally {
+                this.#busy--;
+                this.#closeIfIdle();
             }
         };
     }

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod';
-import type { Auth } from './auth.ts';
+import { SIGN_IN_TTL_MS, type Auth } from './auth.ts';
 import { CallbackServer } from './callbackServer.ts';
 import { flattenCategories, searchCategories, type Category } from './categories.ts';
 import { PACKAGE_ROOT, type Config } from './config.ts';
@@ -20,6 +20,9 @@ If a tool says the user is not signed in, call authenticate.`;
 const READ = { readOnlyHint: true, openWorldHint: true };
 const CREATE = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true };
 
+/** Etsy's pagination limit: https://developers.etsy.com/documentation/essentials/urlsyntax#pagination */
+const MAX_OFFSET = 12_000;
+
 const id = () => z.number().int().positive();
 const shopId = id().optional().describe("Numeric Etsy shop ID. Leave it out to use the signed-in seller's own shop.");
 
@@ -28,6 +31,7 @@ const text = z.string().nullable().catch(null);
 const number = z.number().nullable().catch(null);
 const flag = z.boolean().nullable().catch(null);
 const strings = z.array(z.string()).catch([]);
+const note = z.string().optional().describe('Something to know before drawing conclusions from this result.');
 
 const shopReply = z.object({ shop_id: id(), shop_name: text });
 
@@ -42,8 +46,8 @@ const shopDetailsReply = shopReply.extend({
     listing_active_count: number,
     digital_listing_count: number,
     transaction_sold_count: number,
-    review_count: number,
-    review_average: number,
+    review_count_past_year: number,
+    review_average_past_year: number,
     num_favorers: number,
     is_eea_trader_for_physical_listings: flag,
     is_eea_trader_for_digital_listings: flag
@@ -53,7 +57,7 @@ const listingSummary = z.object({
     listing_id: id(),
     title: text,
     state: text,
-    price: number,
+    price: number.describe('The lowest price if the listing has variations.'),
     currency_code: text,
     quantity: number,
     url: text
@@ -76,12 +80,13 @@ const listingReply = listingSummary.extend({
     tags: strings,
     materials: strings,
     shipping_profile_id: number,
-    readiness_state_id: number,
+    readiness_state_id: number.optional().describe('Present only for active listings. Etsy does not report it for drafts and other states.'),
     return_policy_id: number,
     has_variations: flag,
     num_favorers: number,
     updated_timestamp: number.describe('Seconds since the Unix epoch.'),
-    images: z.array(imageReply)
+    images: z.array(imageReply),
+    note
 });
 
 const shippingProfileReply = z.object({
@@ -122,11 +127,14 @@ const categoryReply = z.object({ taxonomy_id: id(), path: z.string(), is_most_sp
 /** Etsy takes lists as one comma-separated string, so a comma inside an item would split it in two. */
 const phrase = z.string().min(1).regex(/^[^,]+$/, 'must not contain a comma');
 
+/** Etsy prices have at most two decimals. Rounding quietly would list the item at a price nobody chose. */
+const amount = () => z.number().refine(value => Math.round(value * 100) / 100 === value, 'must have at most two decimals');
+
 const listingInput = z
     .object({
         title: z.string().min(1).describe('Listing title. Etsy allows each of the characters % : & + only once.'),
         description: z.string().min(1).describe('Description shown to buyers, as plain text.'),
-        price: z.number().positive().describe("Price of one item in the shop's currency, such as 25.99."),
+        price: amount().positive().describe("Price of one item in the shop's currency, such as 25.99."),
         quantity: z.number().int().positive().describe('How many are for sale.'),
         who_made: z.enum(['i_did', 'someone_else', 'collective']).describe('Who made it. "collective" means a member of the shop. Ask the seller if unknown.'),
         when_made: z
@@ -146,11 +154,11 @@ const listingInput = z
         materials: z.array(phrase).optional().describe('Materials, such as "stoneware". Letters, numbers and spaces only.'),
         is_supply: z.boolean().optional().describe('True for a craft supply or tool, false for a finished product.'),
         item_weight: z.number().positive().optional().describe('Needed when the shipping profile is "calculated".'),
-        item_weight_unit: z.enum(['oz', 'lb', 'g', 'kg']).optional(),
+        item_weight_unit: z.enum(['oz', 'lb', 'g', 'kg']).optional().describe('Required with item_weight.'),
         item_length: z.number().positive().optional(),
         item_width: z.number().positive().optional(),
         item_height: z.number().positive().optional(),
-        item_dimensions_unit: z.enum(['in', 'ft', 'mm', 'cm', 'm', 'yd', 'inches']).optional()
+        item_dimensions_unit: z.enum(['in', 'ft', 'mm', 'cm', 'm', 'yd', 'inches']).optional().describe('Required with item_length, item_width or item_height.')
     })
     .refine(data => data.type !== 'physical' || data.shipping_profile_id, {
         path: ['shipping_profile_id'],
@@ -159,6 +167,11 @@ const listingInput = z
     .refine(data => data.type !== 'physical' || data.readiness_state_id, {
         path: ['readiness_state_id'],
         message: 'required for a physical item. Get one from get_listing_options.'
+    })
+    .refine(data => !data.item_weight || data.item_weight_unit, { path: ['item_weight_unit'], message: 'required with item_weight' })
+    .refine(data => !(data.item_length || data.item_width || data.item_height) || data.item_dimensions_unit, {
+        path: ['item_dimensions_unit'],
+        message: 'required with item_length, item_width or item_height'
     });
 
 const CHECK_DRAFTS = 'The draft may or may not have been created. Look for it with get_listings and state "draft" before trying again, to avoid a duplicate.';
@@ -169,17 +182,25 @@ const CHECK_PROCESSING = 'The profile may or may not have been created. Check wi
 export function createServer({ config, auth, api, shops }: { config: Config; auth: Auth; api: EtsyApi; shops: Shops }): McpServer {
     const server = new McpServer({ name: 'etsy-mcp-server', title: 'Etsy seller tools', version }, { instructions: INSTRUCTIONS });
 
-    const callback = new CallbackServer(config, {
-        takePending: state => auth.takePending(state),
-        async complete(code, verifier) {
-            await auth.finishSignIn(code, verifier);
-            try {
-                const shop = await shops.lookUp();
-                return shop ? `Signed in to the shop ${shop.shop_name}.` : 'Signed in, but this Etsy account has no shop.';
-            } catch (error) {
-                log(`Signed in, but the shop lookup failed: ${(error as Error).message}`);
-                return 'Signed in.';
-            }
+    const callback = new CallbackServer(config, auth, async (code, signIn) => {
+        try {
+            await auth.finishSignIn(code, signIn);
+        } catch (error) {
+            const reason = (error as Error).message;
+            log(`Sign-in failed: ${reason}`);
+            auth.recordResult(signIn, false, `The latest sign-in failed: ${reason}`);
+            return { status: 502, title: 'Sign-in failed', message: `${reason} Ask your assistant for a new link to try again.` };
+        }
+        try {
+            const shop = await shops.lookUp();
+            const result = shop ? `Signed in to the shop ${shop.shop_name}.` : 'Signed in, but this Etsy account has no shop.';
+            auth.recordResult(signIn, true, result);
+            return { status: 200, title: 'Connected to Etsy', message: `${result} You can close this window.` };
+        } catch (error) {
+            const reason = (error as Error).message;
+            log(`Signed in, but the shop lookup failed: ${reason}`);
+            auth.recordResult(signIn, true, `Etsy approved the latest sign-in, but the shop could not be read: ${reason}`);
+            return { status: 502, title: 'Not connected yet', message: `Etsy approved the sign-in, but the shop could not be read. ${reason}` };
         }
     });
 
@@ -202,13 +223,19 @@ export function createServer({ config, auth, api, shops }: { config: Config; aut
             annotations: CREATE
         },
         async () => {
-            const { url, expiresInMs } = auth.beginSignIn();
-            await callback.open(expiresInMs);
+            const { url, state } = auth.beginSignIn();
+            try {
+                await callback.open();
+            } catch (error) {
+                const signIn = auth.takePending(state);
+                if (signIn) auth.recordResult(signIn, false, 'The latest sign-in could not be started.');
+                throw error;
+            }
             return {
                 content: [
                     {
                         type: 'text',
-                        text: `Give the user this link to open in a browser on this computer and approve access:\n\n${url}\n\nIt works once and expires in ${expiresInMs / 60_000} minutes. The Etsy app must list exactly this callback URL: ${config.redirectUri}\n\nNobody is signed in by this call alone. After the user confirms, get_default_shop shows whether it worked.`
+                        text: `Give the user this link to open in a browser on this computer and approve access:\n\n${url}\n\nIt works once and expires in ${SIGN_IN_TTL_MS / 60_000} minutes. The Etsy app must list exactly this callback URL: ${config.redirectUri}\n\nNobody is signed in by this call alone. After the user confirms, call get_default_shop, which reports whether it worked.`
                     }
                 ]
             };
@@ -220,13 +247,18 @@ export function createServer({ config, auth, api, shops }: { config: Config; aut
         {
             title: 'Get default shop',
             description:
-                'Shows which shop the other tools use when no shop_id is given. Reads the saved sign-in only, without calling Etsy. For shop statistics or settings use get_shop_details.',
+                'Shows which shop the other tools use when no shop_id is given, and how the latest sign-in of this session ended. Call it after authenticate. Reads saved information only, without calling Etsy. For shop statistics or settings use get_shop_details.',
             annotations: { readOnlyHint: true, openWorldHint: false }
         },
         async () => {
             const shop = shops.saved();
-            if (shop) return message(`The default shop is ${shop.shop_name} (shop_id ${shop.shop_id}).`);
-            return message('No default shop is saved. Call set_default_shop, which also reports whether the user is signed in.');
+            const signIn = auth.latestSignIn();
+            const current = shop && `The default shop is ${shop.shop_name} (shop_id ${shop.shop_id}).`;
+            if (signIn && !signIn.approved) {
+                return message(`${signIn.message} ${current ? `An earlier sign-in is still in use. ${current}` : 'No default shop is saved.'}`);
+            }
+            if (current) return message(signIn ? `The latest sign-in worked. ${current}` : current);
+            return message(`${signIn ? `${signIn.message} ` : ''}No default shop is saved. Call set_default_shop, which also reports whether the user is signed in.`);
         }
     );
 
@@ -251,14 +283,20 @@ export function createServer({ config, auth, api, shops }: { config: Config; aut
         {
             title: 'Get shop details',
             description:
-                "Gets a shop's public profile: name, URL, currency, location, holiday status, active listing count, sales count, reviews and favourites. It does not include orders, revenue or listings.",
+                "Gets a shop's public profile: name, URL, currency, location, holiday status, active listing count, total sales count, favourites, and the number and average of reviews from the past year only. It does not include orders, revenue or listings.",
             inputSchema: z.object({ shop_id: shopId }),
             outputSchema: shopDetailsReply,
             annotations: READ
         },
         async args => {
-            const shop = await api.get(`/shops/${await shops.idFor(args.shop_id)}`);
-            return { structuredContent: shopDetailsReply.parse(shop) };
+            const shop = (await api.get(`/shops/${await shops.idFor(args.shop_id)}`)) as Reply;
+            return {
+                structuredContent: shopDetailsReply.parse({
+                    ...shop,
+                    review_count_past_year: shop.review_count,
+                    review_average_past_year: shop.review_average
+                })
+            };
         }
     );
 
@@ -275,12 +313,13 @@ export function createServer({ config, auth, api, shops }: { config: Config; aut
                     .default('active')
                     .describe("Every state except active works only for the signed-in seller's own shop."),
                 limit: z.number().int().min(1).max(100).default(25).describe('Listings per page.'),
-                offset: z.number().int().min(0).default(0).describe('Listings to skip. Pass next_offset from the previous page.')
+                offset: z.number().int().min(0).max(MAX_OFFSET).default(0).describe('Listings to skip. Pass next_offset from the previous page.')
             }),
             outputSchema: z.object({
                 total: z.number().describe('Listings in this state across all pages.'),
                 listings: z.array(listingSummary),
-                next_offset: z.number().nullable().describe('Null on the last page.')
+                next_offset: z.number().nullable().describe('Null when no further page can be read.'),
+                note
             }),
             annotations: READ
         },
@@ -290,11 +329,13 @@ export function createServer({ config, auth, api, shops }: { config: Config; aut
                 ? await api.get(`/shops/${shop}/listings/active`, { limit, offset })
                 : await api.get(`/shops/${shop}/listings`, { state, limit, offset })) as { count: number; results: Reply[] };
             const next = offset + reply.results.length;
+            const more = reply.results.length > 0 && next < reply.count;
             return {
                 structuredContent: {
                     total: reply.count,
                     listings: reply.results.map(listing => listingSummary.parse(withPrice(listing))),
-                    next_offset: reply.results.length > 0 && next < reply.count ? next : null
+                    next_offset: more && next <= MAX_OFFSET ? next : null,
+                    ...(more && next > MAX_OFFSET && { note: `${reply.count - next} more listings exist, but Etsy does not page past offset ${MAX_OFFSET}.` })
                 }
             };
         }
@@ -305,14 +346,23 @@ export function createServer({ config, auth, api, shops }: { config: Config; aut
         {
             title: 'Get one listing',
             description:
-                "Gets one listing in full: description, price, tags, materials, category, profile IDs and photos. Use it to check a draft after creating it, or to copy settings from an existing listing. Drafts are visible only in the signed-in seller's own shop.",
+                "Gets one listing in full: description, price, tags, materials, category, profile IDs and photos. Use it to check a draft's text and photos after creating it, or to copy settings from an existing listing. Drafts are visible only in the signed-in seller's own shop.",
             inputSchema: z.object({ listing_id: id().describe('Listing ID from get_listings or create_listing.') }),
             outputSchema: listingReply,
             annotations: READ
         },
         async ({ listing_id }) => {
             const listing = (await api.get(`/listings/${listing_id}`, { includes: 'Images' })) as Reply;
-            return { structuredContent: listingReply.parse({ ...withPrice(listing), images: listing.images ?? [] }) };
+            const { readiness_state_id, ...reply } = listingReply.parse({ ...withPrice(listing), images: listing.images ?? [] });
+            if (readiness_state_id || reply.state === 'active' || reply.listing_type === 'download') {
+                return { structuredContent: { ...reply, readiness_state_id } };
+            }
+            return {
+                structuredContent: {
+                    ...reply,
+                    note: 'Etsy reports the processing profile (readiness_state_id) of active listings only. Its absence here does not mean that it is missing, so do not create the listing again because of it.'
+                }
+            };
         }
     );
 
@@ -446,8 +496,8 @@ export function createServer({ config, auth, api, shops }: { config: Config; aut
                     origin_postal_code: z.string().optional().describe('Postal code it ships from. Required for countries that use postal codes.'),
                     destination_country_iso: z.string().length(2).optional().describe('Two-letter code of the country it ships to. Give this or destination_region, not both.'),
                     destination_region: z.enum(['eu', 'non_eu']).optional().describe('"eu" is the European Union. "non_eu" is European countries outside it.'),
-                    primary_cost: z.number().min(0).describe("Shipping cost of one item, in the shop's currency."),
-                    secondary_cost: z.number().min(0).describe('Shipping cost of each further item in the same order.'),
+                    primary_cost: amount().min(0).describe("Shipping cost of one item, in the shop's currency."),
+                    secondary_cost: amount().min(0).describe('Shipping cost of each further item in the same order.'),
                     min_delivery_days: z.number().int().min(1).max(45).describe('Fewest business days in transit after dispatch.'),
                     max_delivery_days: z.number().int().min(1).max(45).describe('Most business days in transit after dispatch.'),
                     min_processing_time: z.number().int().min(1).max(10).optional().describe('Deprecated by Etsy. Use create_processing_profile.'),
@@ -460,6 +510,10 @@ export function createServer({ config, auth, api, shops }: { config: Config; aut
                 .refine(data => data.min_delivery_days <= data.max_delivery_days, {
                     path: ['max_delivery_days'],
                     message: 'must not be less than min_delivery_days'
+                })
+                .refine(data => (data.min_processing_time ?? 0) <= (data.max_processing_time ?? Infinity), {
+                    path: ['max_processing_time'],
+                    message: 'must not be less than min_processing_time'
                 }),
             outputSchema: shippingProfileReply,
             annotations: CREATE
