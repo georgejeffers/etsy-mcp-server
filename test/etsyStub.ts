@@ -159,7 +159,9 @@ export async function startEtsyStub(port = 0) {
                     quantity: Number(fields.quantity),
                     listing_type: fields.type ?? 'physical',
                     tags: fields.tags?.split(',') ?? [],
-                    materials: fields.materials?.split(',') ?? []
+                    materials: fields.materials?.split(',') ?? [],
+                    ...(fields.shipping_profile_id && { shipping_profile_id: Number(fields.shipping_profile_id) }),
+                    ...(fields.return_policy_id && { return_policy_id: Number(fields.return_policy_id) })
                 });
                 state.listings.push(created);
                 return withoutImages(created);

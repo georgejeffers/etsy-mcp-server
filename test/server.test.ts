@@ -209,6 +209,7 @@ test('a seller signs in, creates a complete draft with photos, and nothing is pu
 
     const saved = await ok('get_listing', { listing_id: draft.listing_id });
     assert.equal(saved.state, 'draft');
+    assert.deepEqual([saved.shipping_profile_id, saved.return_policy_id], [700, 900]);
     assert.deepEqual(saved.images.map((image: any) => image.rank), [1, 2]);
 
     assert.equal(statSync(tokenFile).mode & 0o777, 0o600);
