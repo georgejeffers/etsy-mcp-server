@@ -10,7 +10,7 @@ It is for Etsy sellers who can register their own Etsy app. New listings are alw
 
 | It can | It cannot |
 | --- | --- |
-| Read shop details, including sales and review counts | Read orders, buyers, messages or revenue |
+| Read shop details, including total sales and the past year's reviews | Read orders, buyers, messages or revenue |
 | List active, draft, inactive, expired and sold-out listings | Search the Etsy marketplace |
 | Create a draft listing and upload photos to it | Publish, edit, renew or delete listings |
 | Find the right Etsy category | Add variations, personalisation or digital files |
@@ -20,7 +20,7 @@ Etsy's own [developer MCP server](https://developers.etsy.com/documentation/mcp_
 
 ## Set up
 
-You need [Node.js](https://nodejs.org) 22 or newer and git.
+You need [Node.js](https://nodejs.org) 22.18 or newer and git.
 
 ### 1. Create an Etsy app
 
@@ -103,9 +103,9 @@ Ask your assistant to "connect my Etsy shop". It gives you a link. Open it in a 
 | Tool | What it does |
 | --- | --- |
 | `authenticate` | Returns a link for signing in to Etsy |
-| `get_default_shop` | Shows which shop the other tools use |
+| `get_default_shop` | Shows which shop the other tools use, and whether the latest sign-in worked |
 | `set_default_shop` | Looks up your shop again and saves it as the default |
-| `get_shop_details` | Shop profile: name, currency, location, listing count, sales, reviews |
+| `get_shop_details` | Shop profile: name, currency, location, listing count, total sales, reviews from the past year |
 | `get_listings` | Listings in one state, a page at a time |
 | `get_listing` | One listing in full, with tags, profile IDs and photos |
 | `search_categories` | Finds the `taxonomy_id` for a kind of product |
@@ -146,13 +146,17 @@ You can put these in a `.env` file in the cloned folder instead (`cp .env.exampl
 
 **"Port 3003 is already in use".** Close the other program, or set `ETSY_MCP_OAUTH_PORT` and register the new callback URL on your Etsy app.
 
-**HTTP 401 on every call.** Check that `ETSY_API_KEY` is the keystring and `ETSY_CLIENT_SECRET` is the shared secret. Etsy requires both on every request.
+**"Not connected yet" in the browser, or HTTP 401 or 403 on every call.** Check that `ETSY_API_KEY` is the keystring and `ETSY_CLIENT_SECRET` is the shared secret, then restart the server. Etsy requires both on every request. Signing in again does not fix a wrong secret.
 
-**HTTP 403.** The shop is not yours, or a permission was not approved. A seller app can reach only its owner's shop. Sign in again and approve everything.
+**HTTP 403 on some calls.** The shop is not yours, or a permission was not approved. A seller app can reach only its owner's shop. Sign in again and approve everything.
 
 **"There is no file ... in the image folder".** Put the photo in `ETSY_IMAGE_SOURCE_DIR`. Images pasted into a chat cannot be uploaded.
 
 **The client cannot start the server.** Run `node /path/to/etsy-mcp-server/dist/mcp.js` in a terminal. It should print `Ready on stdio.` and wait. If `dist` is missing, run `npm ci` in the clone.
+
+**A draft shows no processing profile.** Etsy reports it for active listings only. Check it in Shop Manager.
+
+**A shop with more than 12,000 listings in one state.** Etsy does not page past offset 12,000, so the rest cannot be listed. The result says so.
 
 ## Questions
 

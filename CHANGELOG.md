@@ -6,7 +6,7 @@ Version 1 did not work: it failed to compile, and its server never answered an M
 
 ### If you have version 1 in a client configuration
 
-- Node.js 22 or newer is required.
+- Node.js 22.18 or newer is required.
 - Start the server with `node /path/to/etsy-mcp-server/dist/mcp.js`. Starting it through `npm run dev` or `npm start` prints extra lines to stdout, which MCP clients do not expect.
 - `ETSY_CLIENT_SECRET` must be the real shared secret. Etsy now requires it on every request.
 - A `.env` file is read from the cloned folder only, not from the folder the client happens to start in.
@@ -24,6 +24,7 @@ Version 1 did not work: it failed to compile, and its server never answered an M
 ### Changed
 
 - Tools return short structured results instead of Etsy's full JSON.
+- `create_listing` refuses a price with more than two decimals, and a weight or size without its unit.
 - `create_listing`: `type` is `physical`, `download` or `both`. `digital` was never valid at Etsy. Physical items need `readiness_state_id`.
 - `create_shop_shipping_profile`: `min_delivery_days` and `max_delivery_days` are required, as Etsy demands. The processing times are optional, because Etsy moved them to processing profiles. `destination_region` no longer accepts `none`.
 - `authenticate` returns Etsy's own link rather than a local page that redirects to it.
@@ -34,9 +35,10 @@ Version 1 did not work: it failed to compile, and its server never answered an M
 - The server starts and answers clients.
 - `upload_listing_image` uploads the image. It used to do nothing and report no error. It also refuses files outside the image folder.
 - Requests carry the API key in the format Etsy requires, and create requests use form encoding rather than JSON.
+- `get_default_shop` reports how the latest sign-in ended, and a sign-in with a wrong shared secret says so in the browser.
 - `shop_id` is optional everywhere, as documented.
 - `ETSY_MCP_OAUTH_PORT` has an effect.
-- A sign-in is no longer lost when a token refresh fails because of the network, when two calls refresh at once, or when two clients share it.
+- A sign-in is no longer lost when a token refresh fails because of the network, when two calls refresh at once, or when several clients share it.
 - Signing in works when the token folder cannot be written.
 - A busy callback port is reported instead of returning a link that cannot work.
 - After a server error or a lost connection, a create request is not repeated, and the message says how to check whether it went through.
