@@ -1,340 +1,192 @@
-# Etsy MCP Server
+# Etsy MCP server
 
-An MCP (Model Context Protocol) server for interacting with the Etsy API. This service handles authentication, API calls to Etsy for managing listings, shop details, shipping profiles, and image uploads.
+An MCP server that lets an AI assistant work in your own Etsy shop. Claude, Cursor or any other [Model Context Protocol](https://modelcontextprotocol.io) client can read your shop and listings, and create draft listings with photos, prices, tags, shipping and return settings.
 
-## Overview
+It is for Etsy sellers who can register their own Etsy app. New listings are always **drafts**: nothing is published until you publish it in Etsy's Shop Manager.
 
-This service provides a set of tools accessible via the Model Context Protocol (MCP) to interact with the Etsy V3 API. It manages the OAuth 2.0 authentication flow (including PKCE token refresh), stores tokens securely, and exposes functionalities like creating listings, fetching shop data, managing shipping profiles, and uploading images. The goal is to simplify interactions with the Etsy API for MCP-compatible clients.
+> The term 'Etsy' is a trademark of Etsy, Inc. This application uses the Etsy API but is not endorsed or certified by Etsy, Inc.
 
-This MCP server is primarily designed for development and tool integration. Please ensure you comply with Etsy's API Terms of Use.
+## What it can and cannot do
 
-## Features
+| It can | It cannot |
+| --- | --- |
+| Read shop details, including total sales and the past year's reviews | Read orders, buyers, messages or revenue |
+| List active, draft, inactive, expired and sold-out listings | Search the Etsy marketplace |
+| Create a draft listing and upload photos to it | Publish, edit, renew or delete listings |
+| Find the right Etsy category | Add variations, personalisation or digital files |
+| List and create shipping and processing profiles | Create return policies or EU product safety (GPSR) details |
 
-- 🔑 **OAuth2 Authentication**: Handles the complete Etsy OAuth2 flow with PKCE.
-- 🛍️ **Listing Management**: Create, and retrieve Etsy listings.
-- ℹ️ **Shop Information**: Fetch details for your Etsy shop.
-- 📦 **Shipping Profiles**: List and create shipping profiles for your shop.
-- 🖼️ **Image Uploads**: Upload images and associate them with your listings.
-- 🔧 **Default Shop Management**: Set and get a default shop for easier multi-shop use.
-- 🔒 **Secure Token Storage**: Persists OAuth tokens securely.
+Etsy's own [developer MCP server](https://developers.etsy.com/documentation/mcp_server/devmcpserver) is a different thing: it answers questions about Etsy's API documentation and does not connect to a shop.
 
-## Installation
+## Set up
 
-### Prerequisites
+You need [Node.js](https://nodejs.org) 22.18 or newer and git.
 
-- Node.js (version 18.0.0 or higher recommended - see `package.json` engines)
-- npm (usually comes with Node.js) or yarn
+### 1. Create an Etsy app
 
-### Manual Installation
+1. Go to [Your Apps](https://www.etsy.com/developers/your-apps) and choose **Create a seller app**. Etsy says eligible sellers are approved within minutes.
+2. Add this callback URL to the app, exactly as written: `http://localhost:3003/oauth/callback`
+3. Copy the app's **keystring** and **shared secret**.
 
-1.  **Clone the repository** (replace with your repository URL if you host it on GitHub/GitLab etc.):
-    ```bash
-    git clone <your-repository-url>
-    cd etsy-mcp
-    ```
-    (If you're working locally, you can skip the clone and just `cd` into the project directory.)
+### 2. Install the server
 
-2.  **Install dependencies**:
-    ```bash
-    npm install
-    ```
-    Or if you use yarn:
-    ```bash
-    yarn install
-    ```
-
-3.  **Configure Environment Variables**:
-    Copy the `.env.example` file to a new file named `.env`:
-    ```bash
-    cp .env.example .env
-    ```
-    Then, open `.env` and fill in your Etsy App credentials:
-    ```
-    ETSY_API_KEY=YOUR_ETSY_APP_API_KEY
-    ETSY_CLIENT_SECRET=YOUR_ETSY_APP_CLIENT_SECRET
-    # Optional: define a specific host and port for the OAuth callback redirect URI
-    # ETSY_MCP_HOST=localhost
-    # ETSY_MCP_OAUTH_PORT=3003
-    # ETSY_MCP_REDIRECT_URI=http://localhost:3003/oauth/callback
-    # Optional: define a custom path for token storage and logs
-    # ETSY_MCP_TOKEN_PATH=/path/to/your/token_storage_directory
-    # ETSY_MCP_LOG_PATH=/path/to/your/logs_directory
-    # Optional: Your default shipping profile ID for physical items
-    # SHIPPING_PROFILE_ID=YOUR_DEFAULT_SHIPPING_PROFILE_ID
-    ```
-    **Note**: The `REDIRECT_URI` in your `.env` file (or the default `http://localhost:3003/oauth/callback`) **must** match one of the redirect URIs configured for your Etsy App.
-
-## Usage
-
-### Run the Service
-
--   **For production/built version**:
-    ```bash
-    npm run build
-    npm start
-    ```
--   **For development with auto-reload**:
-    ```bash
-    npm run dev
-    ```
-This will launch the server, which listens for MCP commands, typically via standard input/output.
-
-### Use in Cursor IDE (or other MCP Clients)
-
-To use this Etsy MCP server with an MCP client like Cursor IDE, you'll typically provide a JSON configuration.
-
-In Cursor settings, navigate to the MCP tab, click "+ Add new global MCP server", and input:
-```json
-{
-    "mcpServers": {
-        "Etsy MCP": {
-            "command": "npm",
-            "args": ["run", "dev"],
-            "env": {
-                "ETSY_API_KEY": "YOUR_ETSY_API_KEY_HERE",
-                "ETSY_CLIENT_SECRET": "YOUR_ETSY_CLIENT_SECRET_HERE"
-                // Add other ENV VARS from your .env if needed, e.g., REDIRECT_URI
-                // "REDIRECT_URI": "http://localhost:3003/oauth/callback"
-                // "SHIPPING_PROFILE_ID": "YOUR_DEFAULT_SHIPPING_PROFILE_ID_HERE"
-            },
-            "cwd": "/Users/name/Desktop/repos/ai gemini apps/etsy_api/etsy-mcp" // IMPORTANT: Update this to the correct absolute path of your project
-        }
-    }
-}
+```bash
+git clone https://github.com/georgejeffers/etsy-mcp-server.git
+cd etsy-mcp-server
+npm ci
+pwd
 ```
-**Key points for the client configuration**:
--   **`command` & `args`**: The example uses `npm run dev` for development. For a production setup, you might use `npm start` (which implies `npm run build` first if not already built).
--   **`env`**:
-    -   Replace `YOUR_ETSY_API_KEY_HERE` and `YOUR_ETSY_CLIENT_SECRET_HERE` with your actual credentials if you don't want to rely on the `.env` file being picked up by the `npm run dev` script's environment. It's generally better to let the server pick up credentials from its `.env` file. The example above is for overriding or ensuring they are set for the client's execution context.
--   **`cwd`**: **Crucially, update this to the absolute path** where your `etsy-mcp` project is located on your machine.
--   The `tools` array can also be defined here, but the server itself reports its capabilities, so it's often not strictly needed in the client-side static configuration if the client can dynamically fetch them.
 
-## API Reference
+`npm ci` also builds the server. `pwd` prints the folder to use in the next step.
 
-The service provides the following MCP tools. Parameters are based on Zod schemas defined in the server.
+### 3. Add it to your MCP client
 
-### `authenticate()`
-Initiates the OAuth2 authentication flow with Etsy.
-- **Description**: Starts the authentication process. The server will return a URL that you need to open in a browser to grant access to your Etsy account.
-- **Parameters**: None.
-- **Returns**:
+For Claude Desktop (`claude_desktop_config.json`), Cursor (`~/.cursor/mcp.json`) and other clients that use the same format:
+
 ```json
 {
-  "content": [
-    {
-      "type": "text",
-      "text": "Please visit this URL to authorize the application: https://www.etsy.com/oauth/connect?response_type=code&client_id=YOUR_API_KEY...\nComplete the process in your browser. You can then use other tools."
+  "mcpServers": {
+    "etsy": {
+      "command": "node",
+      "args": ["/path/to/etsy-mcp-server/dist/mcp.js"],
+      "env": {
+        "ETSY_API_KEY": "your_keystring",
+        "ETSY_CLIENT_SECRET": "your_shared_secret",
+        "ETSY_IMAGE_SOURCE_DIR": "/path/to/your/product-photos"
+      }
     }
-  ]
+  }
 }
 ```
 
-### `set_default_shop()`
-Fetches your Etsy shops and sets the first one found as the default for this session.
-- **Description**: After successful authentication, use this tool to select a default shop. If you have multiple shops, it will automatically use the first one returned by Etsy. This default shop will be used by other tools unless a `shop_id` is explicitly provided to them.
-- **Parameters**: None.
-- **Returns**:
-```json
-{
-  "content": [
-    {
-      "type": "text",
-      "text": "Default shop set to: YourShopName (ID: 12345678). Other tools will now use this shop unless a specific shop_id is provided."
-    }
-  ]
-}
+For Claude Code:
+
+```bash
+claude mcp add etsy \
+  -e ETSY_API_KEY=your_keystring \
+  -e ETSY_CLIENT_SECRET=your_shared_secret \
+  -e ETSY_IMAGE_SOURCE_DIR=/path/to/your/product-photos \
+  -- node /path/to/etsy-mcp-server/dist/mcp.js
 ```
-Or if no shops are found:
+
+To skip the clone, let npx fetch and build it from GitHub. Use this in place of `command` and `args`:
+
 ```json
 {
-  "content": [
-    {
-      "type": "text",
-      "text": "No shops found for your Etsy account."
-    }
-  ]
+  "command": "npx",
+  "args": ["-y", "--allow-git=root", "github:georgejeffers/etsy-mcp-server"]
 }
 ```
 
-### `get_default_shop()`
-Gets the currently configured default Etsy shop ID and name.
-- **Description**: Use this to check which shop is currently set as the default.
-- **Parameters**: None.
-- **Returns**:
+npm 12 refuses to install from GitHub without `--allow-git=root`. The server is not published to npm, so `npx etsy-mcp-server` without `github:` does not work.
+
+### 4. Sign in
+
+Ask your assistant to "connect my Etsy shop". It gives you a link. Open it in a browser on the same computer, approve access, and tell the assistant you are done. The server asks Etsy for four permissions: read and write listings, and read and write shop settings. It does not ask for access to orders, buyers or addresses, or for permission to delete listings.
+
+## Example prompts
+
+- "How many active listings do I have, and which drafts are unfinished?"
+- "Create a draft for a hand-thrown stoneware mug, 350 ml, $26, 4 in stock, made to order. Use my usual shipping."
+- "Add mug-front.jpg and mug-side.jpg to that draft, front first, with alt text."
+- "Copy the tags and materials from my best mug listing into a new draft for the blue version."
+- "Which Etsy category fits a printable wall calendar?"
+
+`create_listing` returns what Etsy saved. This is real output from the test shop in this repository:
+
 ```json
-{
-  "content": [
-    {
-      "type": "text",
-      "text": "Current default shop: YourShopName (ID: 12345678)"
-    }
-  ]
-}
-```
-Or if no default shop is set:
-```json
-{
-  "content": [
-    {
-      "type": "text",
-      "text": "No default shop is currently set. Please run the `set_default_shop` tool after authenticating."
-    }
-  ]
-}
+{"listing_id":5000,"title":"Stoneware mug, 350 ml","state":"draft","price":25.99,"currency_code":"USD","quantity":4,"url":"https://www.etsy.com/listing/5000"}
 ```
 
-### `get_listings(shop_id?: number)`
-Get all active listings for a shop.
-- **Parameters**:
-    - `shop_id` (number, optional): The ID of the shop. If not provided, uses the default shop.
-- **Returns**:
-```json
-{
-  "content": [
-    {
-      "type": "text",
-      "text": "{\n  \"count\": 1,\n  \"results\": [\n    {\n      \"listing_id\": 123456789,\n      \"user_id\": 98765432,\n      \"shop_id\": 12345678,\n      \"title\": \"Handmade Ceramic Mug\",\n      \"description\": \"A beautiful handmade ceramic mug...\",\n      \"state\": \"active\",\n      \"price\": { \"amount\": 2500, \"divisor\": 100, \"currency_code\": \"USD\" },\n      \"quantity\": 5,\n      /* ... other listing fields ... */\n    }\n  ]\n}"
-    }
-  ]
-}
-```
+## Tools
 
-### `get_shop_details(shop_id?: number)`
-Get details for a specific shop.
-- **Parameters**:
-    - `shop_id` (number, optional): The ID of the shop. If not provided, uses the default shop.
-- **Returns**:
-```json
-{
-  "content": [
-    {
-      "type": "text",
-      "text": "{\n  \"shop_id\": 12345678,\n  \"shop_name\": \"YourShopName\",\n  \"user_id\": 98765432,\n  \"title\": \"Unique Handmade Goods\",\n  \"status\": \"active\",\n  /* ... other shop fields ... */\n}"
-    }
-  ]
-}
-```
+| Tool | What it does |
+| --- | --- |
+| `authenticate` | Returns a link for signing in to Etsy |
+| `get_default_shop` | Shows which shop the other tools use, and whether the latest sign-in worked |
+| `set_default_shop` | Looks up your shop again and saves it as the default |
+| `get_shop_details` | Shop profile: name, currency, location, listing count, total sales, reviews from the past year |
+| `get_listings` | Listings in one state, a page at a time |
+| `get_listing` | One listing in full, with tags, profile IDs and photos |
+| `search_categories` | Finds the `taxonomy_id` for a kind of product |
+| `list_shop_shipping_profiles` | Shipping profiles with destinations and costs |
+| `get_listing_options` | Processing profiles and return policies |
+| `create_listing` | Creates a **draft** listing |
+| `upload_listing_image` | Uploads a photo from your image folder to a listing |
+| `create_shop_shipping_profile` | Creates a shipping profile with one destination |
+| `create_processing_profile` | Creates a processing profile (how long you take to prepare an order) |
 
-### `create_listing(shop_id?: number, listing_data: object)`
-Creates a new Etsy listing.
-- **Description**: For physical items, ensure you have a `shipping_profile_id`. To add images, create the listing first, then use the `upload_listing_image` tool with the returned `listing_id`.
-- **Parameters**:
-    - `shop_id` (number, optional): The ID of the shop. If not provided, uses the default shop.
-    - `listing_data` (object):
-        - `title` (string): Listing title.
-        - `description` (string): Listing description.
-        - `price` (number): Listing price (e.g., 25.99).
-        - `quantity` (number): Available quantity.
-        - `who_made` (string): e.g., 'i_did', 'collective', 'someone_else'.
-        - `when_made` (string): e.g., 'made_to_order', '2020_2024', '1950_1959'.
-        - `taxonomy_id` (number): The numeric ID of the listing's category.
-        - `shipping_profile_id` (number, optional): The numeric ID of the shipping profile. Required if `type` is 'physical'.
-        - `type` (enum: "physical", "digital", "download"): Listing type.
-- **Returns**:
-```json
-{
-  "content": [
-    {
-      "type": "text",
-      "text": "{\n  \"listing_id\": 123456790,\n  \"user_id\": 98765432,\n  \"shop_id\": 12345678,\n  \"title\": \"New Awesome Product\",\n  /* ... other fields of the newly created listing ... */\n}"
-    }
-  ]
-}
-```
+Uploading a photo to a listing that is already active changes it for buyers straight away.
 
-### `list_shop_shipping_profiles(shop_id?: number)`
-Lists all shipping profiles for a given shop.
-- **Parameters**:
-    - `shop_id` (number, optional): The ID of the shop. If not provided, uses the default shop.
-- **Returns**:
-```json
-{
-  "content": [
-    {
-      "type": "text",
-      "text": "{\n  \"count\": 1,\n  \"results\": [\n    {\n      \"shipping_profile_id\": 7654321,\n      \"title\": \"Standard US Shipping\",\n      \"origin_country_iso\": \"US\",\n      /* ... other shipping profile fields ... */\n    }\n  ]\n}"
-    }
-  ]
-}
-```
+## Settings
 
-### `create_shop_shipping_profile(shop_id?: number, title: string, origin_country_iso: string, primary_cost: number, secondary_cost: number, min_processing_time: number, max_processing_time: number, destination_country_iso?: string, destination_region?: string)`
-Creates a new shipping profile for a shop.
-- **Parameters**:
-    - `shop_id` (number, optional): The ID of the shop. If not provided, uses the default shop.
-    - `title` (string): A title for the shipping profile (e.g., 'US Standard').
-    - `origin_country_iso` (string, length 2): ISO code of the origin country (e.g., 'US').
-    - `primary_cost` (number, min 0): Cost of shipping to this destination alone.
-    - `secondary_cost` (number, min 0): Cost of shipping with another item.
-    - `min_processing_time` (integer, min 1): Minimum days to process the order.
-    - `max_processing_time` (integer, min 1): Maximum days to process the order.
-    - `destination_country_iso` (string, length 2, optional): ISO code for a specific destination country.
-    - `destination_region` (enum: "eu", "non_eu", "none", optional): A specific destination region.
-    *(Note: Either `destination_country_iso` OR `destination_region` must be provided, but not both.)*
-- **Returns**:
-```json
-{
-  "content": [
-    {
-      "type": "text",
-      "text": "{\n  \"shipping_profile_id\": 7654322,\n  \"title\": \"New Express Profile\",\n  /* ... other fields of the newly created shipping profile ... */\n}"
-    }
-  ]
-}
-```
+| Variable | Required | Meaning |
+| --- | --- | --- |
+| `ETSY_API_KEY` | Yes | Your Etsy app's keystring |
+| `ETSY_CLIENT_SECRET` | Yes | Your Etsy app's shared secret |
+| `ETSY_IMAGE_SOURCE_DIR` | For photos | Folder that `upload_listing_image` reads. Nothing outside it can be read. Defaults to `public/uploads/listing_images` in the clone |
+| `ETSY_MCP_OAUTH_PORT` | No | Local port for the sign-in callback. Defaults to `3003` |
+| `ETSY_MCP_REDIRECT_URI` | No | Full callback URL, if you use a different path or an https tunnel. Must match your Etsy app |
+| `ETSY_MCP_HOST` | No | Address the callback listens on. Defaults to `localhost`. Set `0.0.0.0` only inside a container |
+| `ETSY_MCP_TOKEN_PATH` | No | Folder for the saved sign-in. Defaults to `~/.etsy-mcp` |
+| `ETSY_MCP_LOG_PATH` | No | Folder for a log file. Without it, logs go only to stderr |
 
-### `upload_listing_image(shop_id?: number, listing_id: number, file_name: string, image_name?: string)`
-Uploads an image from a predefined local server directory and associates it with an Etsy listing.
-- **Description**: After creating a listing, use this tool to upload images. Images must be placed in the `public/uploads/listing_images` directory on the server (relative to the project root).
-- **Parameters**:
-    - `shop_id` (number, optional): Shop ID. Uses default if not provided.
-    - `listing_id` (integer): The ID of the listing to add the image to.
-    - `file_name` (string): The name of the image file (e.g., 'my_image.jpg') located in the server's `public/uploads/listing_images` directory.
-    - `image_name` (string, optional): The desired filename for the image on Etsy. Defaults to `file_name` if not provided.
-- **Returns**:
-```json
-{
-  "content": [
-    {
-      "type": "text",
-      "text": "{\n  \"listing_image_id\": 987654321,\n  \"listing_id\": 123456790,\n  \"hex_code\": \"f1e2d3\",\n  \"url_75x75\": \"https://.../75x75.jpg\",\n  /* ... other image details ... */\n}"
-    }
-  ]
-}
-```
+You can put these in a `.env` file in the cloned folder instead (`cp .env.example .env`). Values from your MCP client win.
 
-## How It Works
+## Your data
 
-1.  **Client Request**: An MCP client sends a tool call request to this server (e.g., via `stdio` when run locally).
-2.  **Authentication Check**: For tools requiring authentication, the server checks for a valid OAuth token using `TokenStorage`.
-3.  **OAuth Flow (if needed)**:
-    a.  If no valid token exists, the `authenticate` tool is typically invoked by the client (or instructed by the server).
-    b.  The `EtsyMCPServer` calls the `OAuthServer` to generate an Etsy authorization URL (using PKCE).
-    c.  The user opens this URL in a browser and authorizes the application.
-    d.  Etsy redirects to the `OAuthServer`'s callback endpoint with an authorization code.
-    e.  The `OAuthServer` exchanges the code for an access token and refresh token using the PKCE code verifier.
-    f.  Tokens (including `user_id` and potentially default `shop_id` and `shop_name`) are saved by `TokenStorage`.
-4.  **API Call**: The `EtsyMCPServer` uses the `EtsyApiClient` (which holds the access token) to make the requested API call to the Etsy V3 API.
-5.  **Token Refresh**: If an access token is expired, `getValidAccessToken()` in `EtsyMCPServer` attempts to use the refresh token to get a new access token.
-6.  **Response**: The response from the Etsy API is processed and returned to the MCP client in the standard MCP format.
+- The server talks only to Etsy. It has no telemetry.
+- Your sign-in is stored in `~/.etsy-mcp/tokens.json`, readable only by your user account and **not encrypted**. Delete that file to sign out on this computer.
+- Tokens, codes and secrets are not written to logs or shown to the assistant. What the tools return, such as listing text, does go to your assistant.
+- The sign-in callback listens only while a sign-in is waiting, for at most 10 minutes.
 
 ## Troubleshooting
 
--   **Authentication Errors / Invalid Grant**:
-    -   Ensure your `ETSY_API_KEY`, `ETSY_CLIENT_SECRET` in `.env` are correct.
-    -   Verify that the `REDIRECT_URI` used by the server (default `http://localhost:3003/oauth/callback` or as set in `.env`) exactly matches one of the "Callback URLs" configured in your Etsy App settings.
-    -   Stale tokens: Try clearing `tokens.json` from your token storage path (see `TokenStorage.ts` or your `ETSY_MCP_TOKEN_PATH` env var) and re-authenticating.
--   **`EADDRINUSE` for OAuth Server**: This means the port (default 3003) for the OAuth callback server is already in use. Stop the other process or configure a different `ETSY_MCP_OAUTH_PORT` in your `.env` file and update your Etsy App's redirect URI accordingly.
--   **File Not Found for Image Upload**: Ensure the `file_name` provided to `upload_listing_image` exists within the `public/uploads/listing_images/` directory relative to your project root.
--   **Log Files**: Check the log files generated in the `logs` directory (or `ETSY_MCP_LOG_PATH`) for detailed error messages. Each run creates a timestamped log file.
+**Etsy says the redirect URI is not permitted.** The callback URL on your Etsy app must match exactly, including `http`, the port and the lack of a trailing slash. The `authenticate` tool prints the one it uses. Etsy's [authentication guide](https://developers.etsy.com/documentation/essentials/authentication) asks for https, while its [quick start](https://developers.etsy.com/documentation/tutorials/quickstart) uses `http://localhost:3003`. If Etsy refuses the localhost address for your app, point an https tunnel at port 3003 and set `ETSY_MCP_REDIRECT_URI` to the tunnel's callback URL.
+
+**"Port 3003 is already in use".** Close the other program, or set `ETSY_MCP_OAUTH_PORT` and register the new callback URL on your Etsy app.
+
+**"Not connected yet" in the browser, or HTTP 401 or 403 on every call.** Check that `ETSY_API_KEY` is the keystring and `ETSY_CLIENT_SECRET` is the shared secret, then restart the server. Etsy requires both on every request. Signing in again does not fix a wrong secret.
+
+**HTTP 403 on some calls.** The shop is not yours, or a permission was not approved. A seller app can reach only its owner's shop. Sign in again and approve everything.
+
+**"There is no file ... in the image folder".** Put the photo in `ETSY_IMAGE_SOURCE_DIR`. Images pasted into a chat cannot be uploaded.
+
+**The client cannot start the server.** Run `node /path/to/etsy-mcp-server/dist/mcp.js` in a terminal. It should print `Ready on stdio.` and wait. If `dist` is missing, run `npm ci` in the clone.
+
+**A draft shows no processing profile.** Etsy reports it for active listings only. Check it in Shop Manager.
+
+**A shop with more than 12,000 listings in one state.** Etsy does not page past offset 12,000, so the rest cannot be listed. The result says so.
+
+## Questions
+
+**Can it publish a listing by mistake?** No. Etsy's create endpoint makes a draft, and the server has no tool that changes a listing's state.
+
+**Does creating a draft cost anything?** Etsy charges its listing fee when a listing is published, not for a draft.
+
+**Can I use it for several shops?** One sign-in covers one Etsy account. To keep two accounts connected, add the server twice with different `ETSY_MCP_TOKEN_PATH` folders.
+
+**Does it work with ChatGPT or other remote clients?** It runs on your computer over stdio, so it needs a client that can start local MCP servers.
+
+## Development
+
+```bash
+npm ci
+npm run typecheck
+npm test
+```
+
+The tests run the built server with the official MCP client, over both the 2025 and 2026-07-28 protocol versions. They use a local stand-in for Etsy that checks requests against [Etsy's OpenAPI file](https://www.etsy.com/openapi/generated/oas/3.0.0.json). No test calls Etsy. `npm run update-spec` refreshes the local extract of that file.
+
+Version 2 has not yet been run against a live Etsy shop. If something behaves differently there, please [open an issue](https://github.com/georgejeffers/etsy-mcp-server/issues).
 
 ## License
 
-MIT License (Please create a LICENSE file with the MIT License text if you choose this license, or specify another.)
+[MIT](LICENSE)
 
 ## Sponsors
 
 - [Resold](https://resold.app/)
 - [Vinta](https://vinta.app/)
 - [House Illustrator](https://houseillustrator.com/)
-- [GitClip](https://gitclip.io/#buy-now) 
+- [GitClip](https://gitclip.io/#buy-now)
