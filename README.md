@@ -182,7 +182,7 @@ Version 2 has not yet been run against a live Etsy shop. If something behaves di
 
 ## License
 
-`package.json` declares ISC. The repository does not contain a license file yet.
+[MIT](LICENSE)
 
 ## Sponsors
 

@@ -20,7 +20,7 @@
     "url": "git+https://github.com/georgejeffers/etsy-mcp-server.git"
   },
   "author": "George Jefferson",
-  "license": "ISC",
+  "license": "MIT",
   "mcpName": "io.github.georgejeffers/etsy-mcp-server",
   "type": "module",
   "bin": {

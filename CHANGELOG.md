@@ -23,6 +23,7 @@ Version 1 did not work: it failed to compile, and its server never answered an M
 
 ### Changed
 
+- The license is MIT. Version 1 had no license file, and its README and `package.json` disagreed.
 - Tools return short structured results instead of Etsy's full JSON.
 - `create_listing` refuses a price with more than two decimals, and a weight or size without its unit.
 - `create_listing`: `type` is `physical`, `download` or `both`. `digital` was never valid at Etsy. Physical items need `readiness_state_id`.
