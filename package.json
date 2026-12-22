@@ -1,51 +1,54 @@
 {
-  "name": "etsy-mcp",
-  "version": "1.0.0",
+  "name": "etsy-mcp-server",
+  "version": "2.0.0",
+  "description": "MCP server for Etsy sellers: read your shop and create draft listings with images from Claude, Cursor or any MCP client, using your own Etsy app.",
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "etsy",
+    "etsy-api",
+    "etsy-seller",
+    "etsy-listings",
+    "claude",
+    "cursor"
+  ],
+  "homepage": "https://github.com/georgejeffers/etsy-mcp-server#readme",
+  "bugs": "https://github.com/georgejeffers/etsy-mcp-server/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/georgejeffers/etsy-mcp-server.git"
+  },
+  "author": "George Jefferson",
+  "license": "ISC",
+  "mcpName": "io.github.georgejeffers/etsy-mcp-server",
   "type": "module",
-  "main": "dist/mcp.js",
-  "exports": {
-    ".": {
-      "import": "./dist/mcp.js",
-      "require": "./dist/mcp.js"
-    }
+  "bin": {
+    "etsy-mcp-server": "dist/mcp.js"
+  },
+  "files": [
+    "dist",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=22"
   },
   "scripts": {
-    "build": "tsc",
-    "start": "npm run build && node dist/mcp.js",
-    "dev": "tsx watch src/mcp.ts",
-    "test": "jest"
+    "build": "tsc -p tsconfig.build.json",
+    "prepare": "npm run build",
+    "typecheck": "tsc",
+    "test": "npm run build && node --test \"test/*.test.ts\"",
+    "start": "node dist/mcp.js",
+    "dev": "node src/mcp.ts",
+    "update-spec": "node test/update-etsy-spec.ts"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "description": "MCP server for Etsy API integration",
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.8.0",
-    "@types/express": "5.0.1",
-    "@types/open": "^6.1.0",
-    "axios": "^1.6.7",
-    "dotenv": "^16.4.5",
-    "express": "5.0.1",
-    "form-data": "^4.0.2",
-    "open": "^10.1.0",
-    "pkce-challenge": "^4.1.0",
-    "zod": "3.23.8"
+    "@modelcontextprotocol/server": "^2.6.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/jest": "^29.5.14",
-    "@types/node": "^20.11.24",
-    "jest": "^29.7.0",
-    "ts-jest": "^29.3.0",
-    "ts-node": "^10.9.2",
-    "ts-node-dev": "^2.0.0",
-    "tsx": "^4.19.3",
-    "typescript": "^5.3.3"
-  },
-  "ts-node": {
-    "esm": true,
-    "experimentalSpecifiers": true
-  },
-  "engines": {
-    "node": ">=18.0.0"
+    "@modelcontextprotocol/client": "^2.6.0",
+    "@types/node": "^22.20.8",
+    "typescript": "^7.1.2"
   }
 }

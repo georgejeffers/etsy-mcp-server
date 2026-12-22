@@ -1,28 +1,16 @@
 {
   "compilerOptions": {
-    "target": "ES2020",
+    "target": "ES2023",
+    "lib": ["ES2023"],
     "module": "NodeNext",
-    "lib": ["ES2020"],
-    "moduleResolution": "NodeNext",
-    "outDir": "./dist",
-    "esModuleInterop": true,
-    "forceConsistentCasingInFileNames": true,
+    "types": ["node"],
     "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "rewriteRelativeImportExtensions": true,
     "skipLibCheck": true,
-    "baseUrl": ".",
-    "types": ["node", "jest"],
-    "allowJs": true,
-    "resolveJsonModule": true,
-    "typeRoots": ["./node_modules/@types"],
-    "paths": {
-      "@modelcontextprotocol/sdk/*": ["./node_modules/@modelcontextprotocol/sdk/dist/esm/*"]
-    }
+    "noEmit": true
   },
-  "include": ["src/**/*"],
-  "exclude": ["node_modules", "dist"],
-  "ts-node": {
-    "esm": true,
-    "experimentalSpecifiers": true,
-    "transpileOnly": true
-  }
-} 
+  "include": ["src", "test"]
+}
